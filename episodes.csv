@@ -1,0 +1,10 @@
+channel,peak_year,peak_value_$B,trough_year,trough_value_$B,years_below_peak,max_drawdown_pct,recovery_year,years_to_recovery
+dividends,2019,485.48,2020,483.18,1,-0.5,2021,2
+buybacks,2015,572.16,2017,519.4,2,-9.2,2018,3
+buybacks,2018,806.41,2020,519.76,2,-35.5,2021,3
+buybacks,2022,922.68,2023,795.16,1,-13.8,2024,2
+total_payout,2015,954.48,2016,933.59,2,-2.2,2018,3
+total_payout,2018,1262.72,2020,1002.94,2,-20.6,2021,3
+total_payout,2022,1487.25,2023,1383.39,1,-7.0,2024,2
+operating_earnings,2019,1304.76,2020,1019.04,1,-21.9,2021,2
+operating_earnings,2021,1762.75,2022,1656.66,1,-6.0,2023,2

@@ -44,6 +44,15 @@ Findings hinge on four derived measures:
   dollars and shows when the cumulative balance turned. Dividends
   alone never took more than 47.4% of earnings in any year, so every
   over-payout year is arithmetically a buyback story.
+- drawdown / recovery lens (v6): each channel's distance from its own
+  prior peak, per year, plus every below-peak episode (peak, trough,
+  depth, recovery year). Volatility (v1) counts year-to-year wiggle;
+  drawdown counts how far a channel actually fell from where it had
+  been and how long it took to get back. Buybacks spent 5 of the 9
+  years after 2015 below a prior peak across 3 episodes, deepest
+  -35.5% from the 2018 peak to the 2020 trough -- deeper than the
+  -21.9% earnings drawdown in the same episode. Dividends had one
+  episode, -0.5% in 2020, recovered the next year.
 """
 
 import csv
@@ -328,6 +337,107 @@ def build_retention_eras(rows, eras=ERAS):
     return out
 
 
+DRAWDOWN_CHANNELS = [
+    ("dividends", "dividends_$B"),
+    ("buybacks", "buybacks_$B"),
+    ("total_payout", "total_payout_$B"),
+    ("operating_earnings", "_op_earnings_$B"),
+]
+
+
+def build_drawdowns(rows):
+    """Distance from prior peak, per channel and year (v6).
+
+    A drawdown of 0.0 means the year set a new peak for that channel;
+    -35.5 means the year sat 35.5% below the highest earlier value.
+    Peaks are running (2015 on) and include the year itself.
+    """
+    peaks = {name: None for name, _ in DRAWDOWN_CHANNELS}
+    out = []
+    for r in rows:
+        rec = {"year": r["year"]}
+        for name, key in DRAWDOWN_CHANNELS:
+            v = r[key]
+            if peaks[name] is None or v >= peaks[name]:
+                peaks[name] = v
+            rec[f"{name}_drawdown_pct"] = round(
+                (v / peaks[name] - 1) * 100, 1)
+        rec["buybacks_below_peak"] = (
+            "yes" if rec["buybacks_drawdown_pct"] < 0 else "no")
+        rec["dividends_below_peak"] = (
+            "yes" if rec["dividends_drawdown_pct"] < 0 else "no")
+        out.append(rec)
+    return out
+
+
+def build_episodes(rows):
+    """Below-peak episodes per channel (v6).
+
+    An episode opens in the first year a channel falls below its
+    running peak and closes in the first later year it reaches or
+    exceeds that peak (the recovery year). The trough is the lowest
+    value inside the episode; years_to_recovery is measured from the
+    peak year, so a 2018 peak recovered in 2021 took 3 years.
+    """
+    out = []
+    for name, key in DRAWDOWN_CHANNELS:
+        peak_year = rows[0]["year"]
+        peak_val = rows[0][key]
+        ep = None
+        for r in rows[1:]:
+            v = r[key]
+            if ep is None:
+                if v >= peak_val:
+                    peak_year, peak_val = r["year"], v
+                else:
+                    ep = {"channel": name, "peak_year": peak_year,
+                          "peak_value_$B": round(peak_val, 2),
+                          "trough_year": r["year"],
+                          "trough_value_$B": round(v, 2),
+                          "years_below_peak": 1}
+            elif v >= peak_val:
+                depth = (ep["trough_value_$B"] / ep["peak_value_$B"]
+                         - 1) * 100
+                out.append({**ep,
+                            "max_drawdown_pct": round(depth, 1),
+                            "recovery_year": r["year"],
+                            "years_to_recovery": r["year"] - peak_year})
+                peak_year, peak_val = r["year"], v
+                ep = None
+            else:
+                ep["years_below_peak"] += 1
+                if v < ep["trough_value_$B"]:
+                    ep["trough_year"] = r["year"]
+                    ep["trough_value_$B"] = round(v, 2)
+        if ep is not None:  # unrecovered at the end of the sample
+            depth = (ep["trough_value_$B"] / ep["peak_value_$B"]
+                     - 1) * 100
+            out.append({**ep, "max_drawdown_pct": round(depth, 1),
+                        "recovery_year": None,
+                        "years_to_recovery": None})
+    return out
+
+
+def build_drawdown_summary(rows):
+    """Per-channel drawdown summary (v6): episodes, depth, time below peak."""
+    dd = build_drawdowns(rows)
+    eps = build_episodes(rows)
+    out = []
+    for name, _ in DRAWDOWN_CHANNELS:
+        col = [d[f"{name}_drawdown_pct"] for d in dd]
+        chan_eps = [e for e in eps if e["channel"] == name]
+        worst = min(col)
+        out.append({
+            "channel": name,
+            "episodes": len(chan_eps),
+            "max_drawdown_pct": worst,
+            "worst_trough_year": dd[col.index(worst)]["year"],
+            "years_below_peak": sum(1 for c in col if c < 0),
+            "years_at_or_above_peak": sum(1 for c in col if c == 0),
+        })
+    return out
+
+
 def fred_sp500_check():
     """Lightweight sanity check that FRED is reachable and returns S&P 500
     data (daily close, series SP500). This is context only -- the payout
@@ -361,6 +471,9 @@ def main():
     eras = build_eras(rows)
     retention = build_retention(rows)
     retention_eras = build_retention_eras(rows)
+    drawdowns = build_drawdowns(rows)
+    episodes = build_episodes(rows)
+    dd_summary = build_drawdown_summary(rows)
 
     div_g = [g["dividend_growth_pct"] for g in growth]
     buy_g = [g["buyback_growth_pct"] for g in growth]
@@ -387,6 +500,9 @@ def main():
     _write_csv(os.path.join(HERE, "eras.csv"), eras)
     _write_csv(os.path.join(HERE, "retention.csv"), retention)
     _write_csv(os.path.join(HERE, "retention_eras.csv"), retention_eras)
+    _write_csv(os.path.join(HERE, "drawdowns.csv"), drawdowns)
+    _write_csv(os.path.join(HERE, "episodes.csv"), episodes)
+    _write_csv(os.path.join(HERE, "drawdown_summary.csv"), dd_summary)
 
     # Chart 1: stacked payout mix over time (unchanged from v1).
     years = [r["year"] for r in rows]
@@ -493,6 +609,24 @@ def main():
     fig.savefig(os.path.join(HERE, "retention.png"), dpi=150)
     plt.close(fig)
 
+    # Chart 6: distance from prior peak per channel (v6). Dividends hug
+    # zero; buybacks plunge in 2020 and dip in two other episodes.
+    fig, ax = plt.subplots(figsize=(10, 6))
+    for name, color in [("dividends", "#1f77b4"), ("buybacks", "#ff7f0e"),
+                        ("total_payout", "#333333"),
+                        ("operating_earnings", "#2ca02c")]:
+        ax.plot(years, [d[f"{name}_drawdown_pct"] for d in drawdowns],
+                marker="o", color=color, label=name.replace("_", " "))
+    ax.axhline(0, color="black", linewidth=0.8)
+    ax.set_ylabel("Drawdown from prior peak, %")
+    ax.set_xlabel("Calendar year")
+    ax.set_xticks(years)
+    ax.set_title("Payout and earnings drawdowns from prior peak, 2015-2024")
+    ax.legend()
+    fig.tight_layout()
+    fig.savefig(os.path.join(HERE, "drawdowns.png"), dpi=150)
+    plt.close(fig)
+
     print("\nHeadline numbers:")
     print(f"  Total payout 2024: ${rows[-1]['total_payout_$B']:,.1f}B "
           f"(record; dividends ${rows[-1]['dividends_$B']:,.1f}B, "
@@ -574,6 +708,24 @@ def main():
           f"alone never took more than "
           f"{max(r['dividends_vs_op_pct'] for r in rows):.1f}% of "
           f"earnings in any year")
+    dd_by = {s["channel"]: s for s in dd_summary}
+    buy_eps = [e for e in episodes if e["channel"] == "buybacks"]
+    deepest = min(buy_eps, key=lambda e: e["max_drawdown_pct"])
+    print(f"  Drawdowns: buybacks had "
+          f"{dd_by['buybacks']['episodes']} below-peak episodes and "
+          f"spent {dd_by['buybacks']['years_below_peak']} of 9 years "
+          f"after 2015 below a prior peak (deepest "
+          f"{deepest['max_drawdown_pct']:.1f}% from the "
+          f"{deepest['peak_year']} peak of "
+          f"${deepest['peak_value_$B']:,.2f}B to "
+          f"${deepest['trough_value_$B']:,.2f}B in "
+          f"{deepest['trough_year']}, recovered "
+          f"{deepest['recovery_year']}); dividends had "
+          f"{dd_by['dividends']['episodes']} episode at "
+          f"{dd_by['dividends']['max_drawdown_pct']:.1f}%, vs earnings "
+          f"max drawdown "
+          f"{dd_by['operating_earnings']['max_drawdown_pct']:.1f}% and "
+          f"total payout {dd_by['total_payout']['max_drawdown_pct']:.1f}%")
     print("\n  FRED context check:")
     check = fred_sp500_check()
     if check:
@@ -581,8 +733,10 @@ def main():
               f"{check[1]} to {check[2]} (sanity context only)")
     print("\nWrote results.csv, growth.csv, counterfactual.csv, "
           "responsiveness.csv, cumulative.csv, eras.csv, retention.csv, "
-          "retention_eras.csv, results.png, counterfactual.png, "
-          "responsiveness.png, cumulative.png and retention.png")
+          "retention_eras.csv, drawdowns.csv, episodes.csv, "
+          "drawdown_summary.csv, results.png, counterfactual.png, "
+          "responsiveness.png, cumulative.png, retention.png and "
+          "drawdowns.png")
 
 
 if __name__ == "__main__":

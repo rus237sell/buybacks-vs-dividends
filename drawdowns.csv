@@ -1,0 +1,11 @@
+year,dividends_drawdown_pct,buybacks_drawdown_pct,total_payout_drawdown_pct,operating_earnings_drawdown_pct,buybacks_below_peak,dividends_below_peak
+2015,0.0,0.0,0.0,0.0,no,no
+2016,0.0,-6.3,-2.2,0.0,yes,no
+2017,0.0,-9.2,-1.6,0.0,yes,no
+2018,0.0,0.0,0.0,0.0,no,no
+2019,0.0,-9.6,-3.8,0.0,yes,no
+2020,-0.5,-35.5,-20.6,-21.9,yes,yes
+2021,0.0,0.0,0.0,0.0,no,no
+2022,0.0,0.0,0.0,-6.0,no,no
+2023,0.0,-13.8,-7.0,0.0,yes,no
+2024,0.0,0.0,0.0,0.0,no,no

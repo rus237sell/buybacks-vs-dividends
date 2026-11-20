@@ -3,7 +3,8 @@ import statistics
 import unittest
 
 from buybacks_vs_dividends import (
-    ERAS, PAYOUT, build_counterfactual, build_cumulative, build_eras,
+    ERAS, PAYOUT, build_counterfactual, build_cumulative,
+    build_drawdown_summary, build_drawdowns, build_episodes, build_eras,
     build_growth, build_responsiveness, build_retention,
     build_retention_eras, build_rows, public_rows,
 )
@@ -356,6 +357,101 @@ class TestRetention(unittest.TestCase):
         self.assertAlmostEqual(ret[1]["cumulative_retained_$B"], 10.0,
                                places=1)
         self.assertEqual(ret[1]["over_payout"], "no")
+
+
+class TestDrawdowns(unittest.TestCase):
+    def setUp(self):
+        self.rows = build_rows()
+        self.dd = build_drawdowns(self.rows)
+        self.by_year = {d["year"]: d for d in self.dd}
+        self.eps = build_episodes(self.rows)
+        self.summary = {s["channel"]: s
+                        for s in build_drawdown_summary(self.rows)}
+
+    def test_peak_years_are_zero(self):
+        # 2015 is the first year, so every channel starts at its peak.
+        for col in ("dividends_drawdown_pct", "buybacks_drawdown_pct",
+                    "total_payout_drawdown_pct",
+                    "operating_earnings_drawdown_pct"):
+            self.assertEqual(self.dd[0][col], 0.0)
+        # Dividends set a new peak in every year except 2020.
+        for d in self.dd:
+            if d["year"] != 2020:
+                self.assertEqual(d["dividends_drawdown_pct"], 0.0)
+
+    def test_2020_depths(self):
+        y2020 = self.by_year[2020]
+        self.assertAlmostEqual(y2020["buybacks_drawdown_pct"], -35.5,
+                               places=0)
+        self.assertAlmostEqual(
+            y2020["operating_earnings_drawdown_pct"], -21.9, places=0)
+        self.assertAlmostEqual(y2020["total_payout_drawdown_pct"],
+                               -20.6, places=0)
+        self.assertAlmostEqual(y2020["dividends_drawdown_pct"], -0.5,
+                               places=0)
+        # The buyback drawdown was deeper than the earnings drawdown
+        # it was responding to.
+        self.assertLess(y2020["buybacks_drawdown_pct"],
+                        y2020["operating_earnings_drawdown_pct"])
+
+    def test_buybacks_three_episodes_dividends_one(self):
+        buy = [e for e in self.eps if e["channel"] == "buybacks"]
+        div = [e for e in self.eps if e["channel"] == "dividends"]
+        self.assertEqual(len(buy), 3)
+        self.assertEqual(len(div), 1)
+        self.assertEqual(self.summary["buybacks"]["episodes"], 3)
+        self.assertEqual(self.summary["buybacks"]["years_below_peak"], 5)
+        self.assertEqual(self.summary["dividends"]["years_below_peak"], 1)
+
+    def test_deepest_episode_hand_math(self):
+        deepest = min((e for e in self.eps if e["channel"] == "buybacks"),
+                      key=lambda e: e["max_drawdown_pct"])
+        self.assertEqual(deepest["peak_year"], 2018)
+        self.assertAlmostEqual(deepest["peak_value_$B"], 806.41, places=1)
+        self.assertEqual(deepest["trough_year"], 2020)
+        self.assertAlmostEqual(deepest["trough_value_$B"], 519.76,
+                               places=1)
+        self.assertAlmostEqual(deepest["max_drawdown_pct"],
+                               (519.76 / 806.41 - 1) * 100, places=0)
+        self.assertEqual(deepest["recovery_year"], 2021)
+        self.assertEqual(deepest["years_to_recovery"], 3)
+        self.assertEqual(deepest["years_below_peak"], 2)
+
+    def test_all_episodes_recovered(self):
+        # Every episode in this sample closes: the last year, 2024,
+        # is a fresh peak for dividends, buybacks, and total payout.
+        for e in self.eps:
+            self.assertIsNotNone(e["recovery_year"])
+            self.assertEqual(
+                e["years_to_recovery"],
+                e["recovery_year"] - e["peak_year"])
+
+    def test_summary_matches_drawdown_rows(self):
+        for name, s in self.summary.items():
+            col = [d[f"{name}_drawdown_pct"] for d in self.dd]
+            self.assertAlmostEqual(s["max_drawdown_pct"], min(col),
+                                   places=1)
+            self.assertEqual(s["years_below_peak"],
+                             sum(1 for c in col if c < 0))
+            self.assertEqual(s["worst_trough_year"],
+                             self.dd[col.index(min(col))]["year"])
+
+    def test_synthetic_unrecovered_episode(self):
+        rows = build_rows([
+            (2000, 100.0, 100.0, 100.0),
+            (2001, 110.0, 80.0, 110.0),
+            (2002, 120.0, 90.0, 120.0),
+        ])
+        buy = [e for e in build_episodes(rows)
+               if e["channel"] == "buybacks"]
+        self.assertEqual(len(buy), 1)
+        self.assertAlmostEqual(buy[0]["max_drawdown_pct"], -20.0,
+                               places=1)
+        self.assertIsNone(buy[0]["recovery_year"])
+        self.assertIsNone(buy[0]["years_to_recovery"])
+        dd = build_drawdowns(rows)
+        self.assertAlmostEqual(dd[2]["buybacks_drawdown_pct"], -10.0,
+                               places=1)
 
 
 if __name__ == "__main__":
