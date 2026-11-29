@@ -6,7 +6,7 @@ from buybacks_vs_dividends import (
     ERAS, PAYOUT, build_counterfactual, build_cumulative,
     build_drawdown_summary, build_drawdowns, build_episodes, build_eras,
     build_growth, build_responsiveness, build_retention,
-    build_retention_eras, build_rows, public_rows,
+    build_retention_eras, build_rolling, build_rows, public_rows,
 )
 
 
@@ -452,6 +452,76 @@ class TestDrawdowns(unittest.TestCase):
         dd = build_drawdowns(rows)
         self.assertAlmostEqual(dd[2]["buybacks_drawdown_pct"], -10.0,
                                places=1)
+
+
+class TestRolling(unittest.TestCase):
+    def setUp(self):
+        self.rows = build_rows()
+        self.rolling = build_rolling(self.rows)
+        self.by_end = {r["end_year"]: r for r in self.rolling}
+
+    def test_window_count_and_labels(self):
+        # 10 years, 3-year trailing windows: 8 windows, 2015-2017 first.
+        self.assertEqual(len(self.rolling), 8)
+        self.assertEqual(self.rolling[0]["window"], "2015-2017")
+        self.assertEqual(self.rolling[-1]["window"], "2022-2024")
+        self.assertTrue(all(r["years"] == 3 for r in self.rolling))
+        self.assertEqual([r["end_year"] for r in self.rolling],
+                         list(range(2017, 2025)))
+
+    def test_first_window_hand_math(self):
+        w = self.by_end[2017]
+        div = 382.32 + 397.21 + 419.77
+        buy = 572.16 + 536.38 + 519.40
+        earn = 885.38 + 919.85 + 1066.00
+        self.assertAlmostEqual(w["dividends_$B"], div, places=1)
+        self.assertAlmostEqual(w["buybacks_$B"], buy, places=1)
+        self.assertAlmostEqual(w["buyback_share_pct"],
+                               buy / (div + buy) * 100, places=0)
+        self.assertAlmostEqual(w["payout_ratio_op_earnings_pct"],
+                               (div + buy) / earn * 100, places=0)
+
+    def test_retention_complements_payout_ratio(self):
+        for r in self.rolling:
+            self.assertAlmostEqual(
+                r["retention_ratio_pct"]
+                + r["payout_ratio_op_earnings_pct"], 100.0, places=1)
+
+    def test_share_band_narrower_than_annual(self):
+        roll = [r["buyback_share_pct"] for r in self.rolling]
+        annual = [r["buyback_share_pct"] for r in self.rows]
+        self.assertLess(max(roll) - min(roll), max(annual) - min(annual))
+
+    def test_last_window_matches_manual_totals(self):
+        w = self.by_end[2024]
+        sel = [r for r in self.rows if 2022 <= r["year"] <= 2024]
+        self.assertAlmostEqual(
+            w["total_payout_$B"],
+            sum(r["total_payout_$B"] for r in sel), places=1)
+        self.assertAlmostEqual(
+            w["avg_annual_payout_$B"], w["total_payout_$B"] / 3, places=1)
+
+    def test_window_parameter(self):
+        five = build_rolling(self.rows, window=5)
+        self.assertEqual(len(five), 6)
+        self.assertEqual(five[0]["window"], "2015-2019")
+        # The 5-year first window pools the same years as era 1.
+        era = {e["era"]: e for e in build_eras(self.rows)}
+        self.assertAlmostEqual(
+            five[0]["buyback_share_pct"],
+            era["2015-2019_pre_pandemic"]["buyback_share_pct"], places=1)
+
+    def test_synthetic_flat_series(self):
+        rows = build_rows([(2000 + i, 100.0, 100.0, 400.0)
+                           for i in range(4)])
+        roll = build_rolling(rows)
+        self.assertEqual(len(roll), 2)
+        for r in roll:
+            self.assertAlmostEqual(r["buyback_share_pct"], 50.0, places=1)
+            self.assertAlmostEqual(r["payout_ratio_op_earnings_pct"],
+                                   50.0, places=1)
+            self.assertAlmostEqual(r["retention_ratio_pct"], 50.0,
+                                   places=1)
 
 
 if __name__ == "__main__":

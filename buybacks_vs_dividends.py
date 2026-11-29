@@ -53,6 +53,14 @@ Findings hinge on four derived measures:
   -35.5% from the 2018 peak to the 2020 trough -- deeper than the
   -21.9% earnings drawdown in the same episode. Dividends had one
   episode, -0.5% in 2020, recovered the next year.
+- rolling-window lens (v7): every trailing 3-year window pooled the
+  same dollar-weighted way as the eras (v4). Eras are fixed blocks
+  chosen around the shocks; rolling windows slide one year at a time,
+  so they show whether the era stability is an artifact of where the
+  block boundaries were drawn, and they date the payout-ratio decline
+  continuously instead of in three steps. Each window also carries
+  its pooled retention ratio, tying the v5 complement into the same
+  smoothed view.
 """
 
 import csv
@@ -438,6 +446,43 @@ def build_drawdown_summary(rows):
     return out
 
 
+ROLLING_WINDOW = 3
+
+
+def build_rolling(rows, window=ROLLING_WINDOW):
+    """Trailing-window pooled payout mix, payout ratio, retention (v7).
+
+    Each row pools the ``window`` years ending in that year, dollar-
+    weighted exactly as in build_eras: the window buyback share is
+    window buybacks over window payout, not the average of the annual
+    shares. The first ``window - 1`` years have no full window and are
+    omitted, so the series starts in 2017 for the default 3 years.
+    Retention is pooled earnings minus pooled payout over pooled
+    earnings -- the window version of the v5 complement.
+    """
+    out = []
+    for end in range(window - 1, len(rows)):
+        sel = rows[end - window + 1:end + 1]
+        div = sum(r["dividends_$B"] for r in sel)
+        buy = sum(r["buybacks_$B"] for r in sel)
+        earn = sum(r["_op_earnings_$B"] for r in sel)
+        total = div + buy
+        out.append({
+            "window": f"{sel[0]['year']}-{sel[-1]['year']}",
+            "end_year": sel[-1]["year"],
+            "years": len(sel),
+            "dividends_$B": round(div, 2),
+            "buybacks_$B": round(buy, 2),
+            "total_payout_$B": round(total, 2),
+            "operating_earnings_$B": round(earn, 2),
+            "buyback_share_pct": round(buy / total * 100, 1),
+            "payout_ratio_op_earnings_pct": round(total / earn * 100, 1),
+            "retention_ratio_pct": round((earn - total) / earn * 100, 1),
+            "avg_annual_payout_$B": round(total / len(sel), 2),
+        })
+    return out
+
+
 def fred_sp500_check():
     """Lightweight sanity check that FRED is reachable and returns S&P 500
     data (daily close, series SP500). This is context only -- the payout
@@ -474,6 +519,7 @@ def main():
     drawdowns = build_drawdowns(rows)
     episodes = build_episodes(rows)
     dd_summary = build_drawdown_summary(rows)
+    rolling = build_rolling(rows)
 
     div_g = [g["dividend_growth_pct"] for g in growth]
     buy_g = [g["buyback_growth_pct"] for g in growth]
@@ -503,6 +549,7 @@ def main():
     _write_csv(os.path.join(HERE, "drawdowns.csv"), drawdowns)
     _write_csv(os.path.join(HERE, "episodes.csv"), episodes)
     _write_csv(os.path.join(HERE, "drawdown_summary.csv"), dd_summary)
+    _write_csv(os.path.join(HERE, "rolling.csv"), rolling)
 
     # Chart 1: stacked payout mix over time (unchanged from v1).
     years = [r["year"] for r in rows]
@@ -627,6 +674,29 @@ def main():
     fig.savefig(os.path.join(HERE, "drawdowns.png"), dpi=150)
     plt.close(fig)
 
+    # Chart 7: trailing 3-year pooled buyback share and payout ratio
+    # (v7). Both series move in a far narrower band than the annual
+    # series in results.csv, and the payout ratio falls steadily.
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 8), sharex=True)
+    roll_years = [r["end_year"] for r in rolling]
+    ax1.plot(roll_years, [r["buyback_share_pct"] for r in rolling],
+             marker="o", color="#ff7f0e")
+    ax1.axhline(59.5, color="gray", linestyle="--", linewidth=0.8)
+    ax1.set_ylabel("Buyback share of payout, % (3-yr pooled)")
+    ax1.set_title("Trailing 3-year payout mix and payout ratio, 2017-2024")
+    ax2.plot(roll_years,
+             [r["payout_ratio_op_earnings_pct"] for r in rolling],
+             marker="o", color="#333333", label="Payout ratio")
+    ax2.plot(roll_years, [r["retention_ratio_pct"] for r in rolling],
+             marker="s", color="#2ca02c", label="Retention ratio")
+    ax2.set_ylabel("% of operating earnings (3-yr pooled)")
+    ax2.set_xlabel("Window end year")
+    ax2.set_xticks(roll_years)
+    ax2.legend()
+    fig.tight_layout()
+    fig.savefig(os.path.join(HERE, "rolling.png"), dpi=150)
+    plt.close(fig)
+
     print("\nHeadline numbers:")
     print(f"  Total payout 2024: ${rows[-1]['total_payout_$B']:,.1f}B "
           f"(record; dividends ${rows[-1]['dividends_$B']:,.1f}B, "
@@ -726,6 +796,22 @@ def main():
           f"max drawdown "
           f"{dd_by['operating_earnings']['max_drawdown_pct']:.1f}% and "
           f"total payout {dd_by['total_payout']['max_drawdown_pct']:.1f}%")
+    roll_share = [r["buyback_share_pct"] for r in rolling]
+    roll_ratio = [r["payout_ratio_op_earnings_pct"] for r in rolling]
+    print(f"  Rolling 3-year: buyback share stays in a "
+          f"{min(roll_share):.1f}-{max(roll_share):.1f}% band across "
+          f"the {len(rolling)} windows ending 2017-2024 (vs the "
+          f"{min(r['buyback_share_pct'] for r in rows):.1f}-"
+          f"{max(r['buyback_share_pct'] for r in rows):.1f}% annual "
+          f"range), while the pooled payout ratio falls from "
+          f"{roll_ratio[0]:.1f}% ({rolling[0]['window']}) to "
+          f"{roll_ratio[-1]:.1f}% ({rolling[-1]['window']}), peaking at "
+          f"{max(roll_ratio):.1f}% in the window ending "
+          f"{rolling[roll_ratio.index(max(roll_ratio))]['end_year']}; "
+          f"pooled retention rises from "
+          f"{rolling[0]['retention_ratio_pct']:.1f}% to "
+          f"{rolling[-1]['retention_ratio_pct']:.1f}% over the same "
+          f"windows")
     print("\n  FRED context check:")
     check = fred_sp500_check()
     if check:
@@ -734,9 +820,9 @@ def main():
     print("\nWrote results.csv, growth.csv, counterfactual.csv, "
           "responsiveness.csv, cumulative.csv, eras.csv, retention.csv, "
           "retention_eras.csv, drawdowns.csv, episodes.csv, "
-          "drawdown_summary.csv, results.png, counterfactual.png, "
-          "responsiveness.png, cumulative.png, retention.png and "
-          "drawdowns.png")
+          "drawdown_summary.csv, rolling.csv, results.png, "
+          "counterfactual.png, responsiveness.png, cumulative.png, "
+          "retention.png, drawdowns.png and rolling.png")
 
 
 if __name__ == "__main__":
