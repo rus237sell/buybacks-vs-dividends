@@ -61,6 +61,17 @@ Findings hinge on four derived measures:
   continuously instead of in three steps. Each window also carries
   its pooled retention ratio, tying the v5 complement into the same
   smoothed view.
+- incremental lens (v8): year-to-year changes instead of levels --
+  the delta in each channel against the delta in operating earnings,
+  plus the incremental payout ratio (delta total payout / delta
+  earnings) and the buyback share of the incremental payout. Levels
+  say buybacks are about 60% of payout; changes say where the action
+  is: pooled over the 7 earnings-up years buybacks took 73.3% of the
+  added payout (incremental payout ratio 49.9%), while pooled over
+  the 2 earnings-down years dividends actually rose $51B, so buybacks
+  absorbed 143.6% of the net payout cut. Single-year shares of a
+  near-zero net change blow up arithmetically (2017: -304%), so the
+  pooled summary is the read; the annual rows show the raw deltas.
 """
 
 import csv
@@ -483,6 +494,81 @@ def build_rolling(rows, window=ROLLING_WINDOW):
     return out
 
 
+def build_incremental(rows):
+    """Year-to-year changes per channel vs the change in earnings (v8).
+
+    The first year has no predecessor, so rows start in 2016. The
+    incremental payout ratio is delta total payout over delta
+    operating earnings: above 100 means payout rose by more than
+    earnings did that year (2018: 150.0), negative means payout moved
+    against earnings (2019 and 2023 payout fell while earnings rose).
+    It is None when earnings did not change. The buyback share of
+    the incremental payout is delta buybacks over delta total payout
+    and is None when total payout did not change; it can sit outside
+    0-100 whenever the two channels move in opposite directions,
+    which is exactly the flex signature.
+    """
+    out = []
+    for i in range(1, len(rows)):
+        prev, cur = rows[i - 1], rows[i]
+        d_div = cur["dividends_$B"] - prev["dividends_$B"]
+        d_buy = cur["buybacks_$B"] - prev["buybacks_$B"]
+        d_total = d_div + d_buy
+        d_earn = cur["_op_earnings_$B"] - prev["_op_earnings_$B"]
+        out.append({
+            "year": cur["year"],
+            "delta_dividends_$B": round(d_div, 2),
+            "delta_buybacks_$B": round(d_buy, 2),
+            "delta_total_payout_$B": round(d_total, 2),
+            "delta_operating_earnings_$B": round(d_earn, 2),
+            "incremental_payout_ratio_pct": (
+                round(d_total / d_earn * 100, 1) if d_earn != 0 else None),
+            "buyback_share_of_incremental_payout_pct": (
+                round(d_buy / d_total * 100, 1) if d_total != 0 else None),
+            "earnings_direction": "up" if d_earn > 0 else "down",
+        })
+    return out
+
+
+def build_incremental_summary(rows):
+    """Pooled incremental cut: earnings-up years vs down years (v8).
+
+    Pooling sums the deltas before dividing, so the ratios are
+    dollar-weighted and the near-zero single-year denominators wash
+    out. In the down years dividends pooled positive (+$51B: the
+    2022 rise outweighs the small 2020 cut), so the buyback share of
+    the pooled net cut exceeds 100% -- buybacks absorbed the whole
+    cut and the dividend increase on top.
+    """
+    inc = build_incremental(rows)
+    groups = [
+        ("earnings_up_years", [r for r in inc
+                               if r["earnings_direction"] == "up"]),
+        ("earnings_down_years", [r for r in inc
+                                 if r["earnings_direction"] == "down"]),
+        ("all_years", inc),
+    ]
+    out = []
+    for name, sel in groups:
+        d_div = sum(r["delta_dividends_$B"] for r in sel)
+        d_buy = sum(r["delta_buybacks_$B"] for r in sel)
+        d_total = sum(r["delta_total_payout_$B"] for r in sel)
+        d_earn = sum(r["delta_operating_earnings_$B"] for r in sel)
+        out.append({
+            "group": name,
+            "years": len(sel),
+            "delta_dividends_$B": round(d_div, 2),
+            "delta_buybacks_$B": round(d_buy, 2),
+            "delta_total_payout_$B": round(d_total, 2),
+            "delta_operating_earnings_$B": round(d_earn, 2),
+            "incremental_payout_ratio_pct": (
+                round(d_total / d_earn * 100, 1) if d_earn != 0 else None),
+            "buyback_share_of_incremental_payout_pct": (
+                round(d_buy / d_total * 100, 1) if d_total != 0 else None),
+        })
+    return out
+
+
 def fred_sp500_check():
     """Lightweight sanity check that FRED is reachable and returns S&P 500
     data (daily close, series SP500). This is context only -- the payout
@@ -520,6 +606,8 @@ def main():
     episodes = build_episodes(rows)
     dd_summary = build_drawdown_summary(rows)
     rolling = build_rolling(rows)
+    incremental = build_incremental(rows)
+    incremental_summary = build_incremental_summary(rows)
 
     div_g = [g["dividend_growth_pct"] for g in growth]
     buy_g = [g["buyback_growth_pct"] for g in growth]
@@ -550,6 +638,9 @@ def main():
     _write_csv(os.path.join(HERE, "episodes.csv"), episodes)
     _write_csv(os.path.join(HERE, "drawdown_summary.csv"), dd_summary)
     _write_csv(os.path.join(HERE, "rolling.csv"), rolling)
+    _write_csv(os.path.join(HERE, "incremental.csv"), incremental)
+    _write_csv(os.path.join(HERE, "incremental_summary.csv"),
+               incremental_summary)
 
     # Chart 1: stacked payout mix over time (unchanged from v1).
     years = [r["year"] for r in rows]
@@ -697,6 +788,34 @@ def main():
     fig.savefig(os.path.join(HERE, "rolling.png"), dpi=150)
     plt.close(fig)
 
+    # Chart 8: year-to-year changes per channel against the change in
+    # earnings (v8). Dividends' bars stay small and mostly positive;
+    # buybacks swing both ways and dwarf the earnings change in 2018.
+    inc_years = [r["year"] for r in incremental]
+    width = 0.38
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 8), sharex=True)
+    ax1.bar([y - width / 2 for y in inc_years],
+            [r["delta_dividends_$B"] for r in incremental], width=width,
+            color="#1f77b4", label="Dividends change")
+    ax1.bar([y + width / 2 for y in inc_years],
+            [r["delta_buybacks_$B"] for r in incremental], width=width,
+            color="#ff7f0e", label="Buybacks change")
+    ax1.axhline(0, color="black", linewidth=0.8)
+    ax1.set_ylabel("Change vs prior year, $ billions")
+    ax1.set_title("Incremental payout: where each year's change came "
+                  "from, 2016-2024")
+    ax1.legend()
+    d_earn = [r["delta_operating_earnings_$B"] for r in incremental]
+    ax2.bar(inc_years, d_earn,
+            color=["#d62728" if v < 0 else "#2ca02c" for v in d_earn])
+    ax2.axhline(0, color="black", linewidth=0.8)
+    ax2.set_ylabel("Earnings change, $B")
+    ax2.set_xlabel("Calendar year")
+    ax2.set_xticks(inc_years)
+    fig.tight_layout()
+    fig.savefig(os.path.join(HERE, "incremental.png"), dpi=150)
+    plt.close(fig)
+
     print("\nHeadline numbers:")
     print(f"  Total payout 2024: ${rows[-1]['total_payout_$B']:,.1f}B "
           f"(record; dividends ${rows[-1]['dividends_$B']:,.1f}B, "
@@ -812,6 +931,35 @@ def main():
           f"{rolling[0]['retention_ratio_pct']:.1f}% to "
           f"{rolling[-1]['retention_ratio_pct']:.1f}% over the same "
           f"windows")
+    inc_by = {s["group"]: s for s in incremental_summary}
+    up_s, dn_s, all_s = (inc_by["earnings_up_years"],
+                         inc_by["earnings_down_years"], inc_by["all_years"])
+    y2018 = next(r for r in incremental if r["year"] == 2018)
+    print(f"  Incremental: from 2015 to 2024 earnings rose "
+          f"${all_s['delta_operating_earnings_$B']:,.2f}B and total "
+          f"payout rose ${all_s['delta_total_payout_$B']:,.2f}B "
+          f"(incremental payout ratio "
+          f"{all_s['incremental_payout_ratio_pct']:.1f}%), with "
+          f"buybacks supplying "
+          f"{all_s['buyback_share_of_incremental_payout_pct']:.1f}% of "
+          f"the net increase; pooled over the {up_s['years']} "
+          f"earnings-up years the incremental ratio was "
+          f"{up_s['incremental_payout_ratio_pct']:.1f}% and buybacks "
+          f"took {up_s['buyback_share_of_incremental_payout_pct']:.1f}% "
+          f"of the added payout, while over the {dn_s['years']} "
+          f"earnings-down years payout fell only "
+          f"${abs(dn_s['delta_total_payout_$B']):,.2f}B against a "
+          f"${abs(dn_s['delta_operating_earnings_$B']):,.2f}B earnings "
+          f"drop ({dn_s['incremental_payout_ratio_pct']:.1f}%) because "
+          f"dividends still rose "
+          f"${dn_s['delta_dividends_$B']:,.2f}B pooled, leaving buybacks "
+          f"to absorb "
+          f"{dn_s['buyback_share_of_incremental_payout_pct']:.1f}% of "
+          f"the net cut; the extreme single year was 2018, when payout "
+          f"rose ${y2018['delta_total_payout_$B']:,.2f}B on a "
+          f"${y2018['delta_operating_earnings_$B']:,.2f}B earnings "
+          f"gain (incremental ratio "
+          f"{y2018['incremental_payout_ratio_pct']:.1f}%)")
     print("\n  FRED context check:")
     check = fred_sp500_check()
     if check:
@@ -820,9 +968,11 @@ def main():
     print("\nWrote results.csv, growth.csv, counterfactual.csv, "
           "responsiveness.csv, cumulative.csv, eras.csv, retention.csv, "
           "retention_eras.csv, drawdowns.csv, episodes.csv, "
-          "drawdown_summary.csv, rolling.csv, results.png, "
+          "drawdown_summary.csv, rolling.csv, incremental.csv, "
+          "incremental_summary.csv, results.png, "
           "counterfactual.png, responsiveness.png, cumulative.png, "
-          "retention.png, drawdowns.png and rolling.png")
+          "retention.png, drawdowns.png, rolling.png and "
+          "incremental.png")
 
 
 if __name__ == "__main__":

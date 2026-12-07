@@ -1,0 +1,4 @@
+group,years,delta_dividends_$B,delta_buybacks_$B,delta_total_payout_$B,delta_operating_earnings_$B,incremental_payout_ratio_pct,buyback_share_of_incremental_payout_pct
+earnings_up_years,7,196.26,538.41,734.67,1472.96,49.9,73.3
+earnings_down_years,2,51.04,-168.02,-116.98,-391.81,29.9,143.6
+all_years,9,247.3,370.39,617.69,1081.15,57.1,60.0

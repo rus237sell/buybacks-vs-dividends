@@ -5,7 +5,8 @@ import unittest
 from buybacks_vs_dividends import (
     ERAS, PAYOUT, build_counterfactual, build_cumulative,
     build_drawdown_summary, build_drawdowns, build_episodes, build_eras,
-    build_growth, build_responsiveness, build_retention,
+    build_growth, build_incremental, build_incremental_summary,
+    build_responsiveness, build_retention,
     build_retention_eras, build_rolling, build_rows, public_rows,
 )
 
@@ -522,6 +523,114 @@ class TestRolling(unittest.TestCase):
                                    50.0, places=1)
             self.assertAlmostEqual(r["retention_ratio_pct"], 50.0,
                                    places=1)
+
+
+class TestIncremental(unittest.TestCase):
+    def setUp(self):
+        self.rows = build_rows()
+        self.inc = build_incremental(self.rows)
+        self.by_year = {r["year"]: r for r in self.inc}
+        self.summary = {s["group"]: s
+                        for s in build_incremental_summary(self.rows)}
+
+    def test_nine_change_years_starting_2016(self):
+        self.assertEqual(len(self.inc), 9)
+        self.assertEqual([r["year"] for r in self.inc],
+                         list(range(2016, 2025)))
+        self.assertEqual(
+            [r["earnings_direction"] for r in self.inc].count("down"), 2)
+
+    def test_deltas_telescope_to_endpoint_change(self):
+        # Summing the annual deltas must land exactly on the 2024
+        # minus 2015 level change for every series.
+        for col, key in (("delta_dividends_$B", "dividends_$B"),
+                         ("delta_buybacks_$B", "buybacks_$B"),
+                         ("delta_total_payout_$B", "total_payout_$B"),
+                         ("delta_operating_earnings_$B",
+                          "_op_earnings_$B")):
+            self.assertAlmostEqual(
+                sum(r[col] for r in self.inc),
+                self.rows[-1][key] - self.rows[0][key], places=1)
+        self.assertAlmostEqual(
+            sum(r["delta_total_payout_$B"] for r in self.inc), 617.69,
+            places=1)
+        self.assertAlmostEqual(
+            sum(r["delta_operating_earnings_$B"] for r in self.inc),
+            1081.15, places=1)
+
+    def test_2018_hand_math(self):
+        y = self.by_year[2018]
+        self.assertAlmostEqual(y["delta_buybacks_$B"],
+                               806.41 - 519.40, places=1)
+        self.assertAlmostEqual(y["delta_total_payout_$B"], 323.55,
+                               places=1)
+        # Payout rose half again as much as earnings did that year.
+        self.assertAlmostEqual(y["incremental_payout_ratio_pct"], 150.0,
+                               places=0)
+        self.assertAlmostEqual(
+            y["buyback_share_of_incremental_payout_pct"], 88.7, places=0)
+
+    def test_2020_down_year(self):
+        y = self.by_year[2020]
+        self.assertEqual(y["earnings_direction"], "down")
+        self.assertAlmostEqual(y["delta_buybacks_$B"], -208.98, places=1)
+        self.assertAlmostEqual(y["delta_dividends_$B"], -2.30, places=1)
+        self.assertAlmostEqual(y["incremental_payout_ratio_pct"], 73.9,
+                               places=0)
+        self.assertAlmostEqual(
+            y["buyback_share_of_incremental_payout_pct"], 98.9, places=0)
+
+    def test_summary_pooled_ratios(self):
+        up = self.summary["earnings_up_years"]
+        dn = self.summary["earnings_down_years"]
+        all_ = self.summary["all_years"]
+        self.assertEqual((up["years"], dn["years"], all_["years"]),
+                         (7, 2, 9))
+        self.assertAlmostEqual(up["incremental_payout_ratio_pct"], 49.9,
+                               places=0)
+        self.assertAlmostEqual(
+            up["buyback_share_of_incremental_payout_pct"], 73.3,
+            places=0)
+        self.assertAlmostEqual(dn["incremental_payout_ratio_pct"], 29.9,
+                               places=0)
+        self.assertAlmostEqual(all_["incremental_payout_ratio_pct"],
+                               57.1, places=0)
+        # Over the full span the incremental buyback share lands on
+        # the level share (about 60%), even though the up/down splits
+        # sit far from it.
+        self.assertAlmostEqual(
+            all_["buyback_share_of_incremental_payout_pct"], 60.0,
+            places=0)
+
+    def test_down_years_dividends_rose_buybacks_absorbed_cut(self):
+        dn = self.summary["earnings_down_years"]
+        self.assertAlmostEqual(dn["delta_dividends_$B"], 51.04, places=1)
+        self.assertAlmostEqual(dn["delta_buybacks_$B"], -168.02,
+                               places=1)
+        # Buybacks absorbed more than the whole net cut.
+        self.assertAlmostEqual(
+            dn["buyback_share_of_incremental_payout_pct"], 143.6,
+            places=0)
+        self.assertGreater(
+            dn["buyback_share_of_incremental_payout_pct"], 100.0)
+
+    def test_synthetic_zero_changes_give_none(self):
+        rows = build_rows([
+            (2000, 100.0, 100.0, 500.0),
+            (2001, 100.0, 100.0, 500.0),
+            (2002, 110.0, 130.0, 500.0),
+        ])
+        inc = build_incremental(rows)
+        # No change at all in 2001: both ratios are undefined.
+        self.assertIsNone(inc[0]["incremental_payout_ratio_pct"])
+        self.assertIsNone(
+            inc[0]["buyback_share_of_incremental_payout_pct"])
+        # Earnings flat in 2002 while payout rose: ratio None, but
+        # the buyback share of the +40 payout change is 75%.
+        self.assertIsNone(inc[1]["incremental_payout_ratio_pct"])
+        self.assertAlmostEqual(
+            inc[1]["buyback_share_of_incremental_payout_pct"], 75.0,
+            places=1)
 
 
 if __name__ == "__main__":
