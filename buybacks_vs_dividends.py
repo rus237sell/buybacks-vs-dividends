@@ -72,6 +72,16 @@ Findings hinge on four derived measures:
   absorbed 143.6% of the net payout cut. Single-year shares of a
   near-zero net change blow up arithmetically (2017: -304%), so the
   pooled summary is the read; the annual rows show the raw deltas.
+- rolling-volatility lens (v9): the v1 volatility figure is one
+  number per channel for the whole decade (buybacks 32.8 pts vs
+  dividends 3.1). Rolling it -- the sample stdev of each channel's
+  year-over-year growth inside every trailing 3-growth-year window --
+  dates the flex: buyback volatility peaked at 52.1 pts in the
+  2019-2021 window (the 2020 cut and the 2021 rebound inside one
+  window) and fell to 16.2 pts in 2022-2024, its calmest window,
+  while dividend volatility stayed between 1.6 and 5.5 pts in every
+  window. The buyback-to-dividend volatility ratio never dropped
+  below 5.2x, so the flex gap narrowed late but never closed.
 """
 
 import csv
@@ -569,6 +579,49 @@ def build_incremental_summary(rows):
     return out
 
 
+VOLATILITY_WINDOW = 3
+
+
+def build_rolling_volatility(rows, window=VOLATILITY_WINDOW):
+    """Trailing-window growth volatility per channel (v9).
+
+    Volatility here is the sample stdev of the unrounded year-over-
+    year growth rates inside each trailing window of ``window``
+    growth years, so the first window is 2016-2018 and the series
+    has 7 windows for the default 3 years. The v1 figure is the same
+    stdev over all 9 growth years; rolling it shows WHEN the buyback
+    flex was largest instead of averaging the calm and shock years
+    together. The ratio is buyback volatility over dividend
+    volatility in the same window (None if dividend volatility is 0).
+    """
+    series = [
+        ("dividends", "dividends_$B"),
+        ("buybacks", "buybacks_$B"),
+        ("operating_earnings", "_op_earnings_$B"),
+    ]
+    growth = {name: _raw_growth(rows, key) for name, key in series}
+    growth_years = [r["year"] for r in rows[1:]]
+    out = []
+    for end in range(window - 1, len(growth_years)):
+        sel_years = growth_years[end - window + 1:end + 1]
+        rec = {
+            "window": f"{sel_years[0]}-{sel_years[-1]}",
+            "end_year": sel_years[-1],
+            "growth_years": len(sel_years),
+        }
+        for name, _ in series:
+            rec[f"{name}_growth_volatility_pts"] = round(
+                statistics.stdev(growth[name][end - window + 1:end + 1]), 1)
+        div_vol = rec["dividends_growth_volatility_pts"]
+        buy_vol = rec["buybacks_growth_volatility_pts"]
+        rec["buyback_to_dividend_volatility_ratio"] = (
+            round(buy_vol / div_vol, 1) if div_vol != 0 else None)
+        rec["buyback_minus_dividend_volatility_pts"] = round(
+            buy_vol - div_vol, 1)
+        out.append(rec)
+    return out
+
+
 def fred_sp500_check():
     """Lightweight sanity check that FRED is reachable and returns S&P 500
     data (daily close, series SP500). This is context only -- the payout
@@ -608,6 +661,7 @@ def main():
     rolling = build_rolling(rows)
     incremental = build_incremental(rows)
     incremental_summary = build_incremental_summary(rows)
+    rolling_volatility = build_rolling_volatility(rows)
 
     div_g = [g["dividend_growth_pct"] for g in growth]
     buy_g = [g["buyback_growth_pct"] for g in growth]
@@ -641,6 +695,8 @@ def main():
     _write_csv(os.path.join(HERE, "incremental.csv"), incremental)
     _write_csv(os.path.join(HERE, "incremental_summary.csv"),
                incremental_summary)
+    _write_csv(os.path.join(HERE, "rolling_volatility.csv"),
+               rolling_volatility)
 
     # Chart 1: stacked payout mix over time (unchanged from v1).
     years = [r["year"] for r in rows]
@@ -816,6 +872,31 @@ def main():
     fig.savefig(os.path.join(HERE, "incremental.png"), dpi=150)
     plt.close(fig)
 
+    # Chart 9: trailing 3-growth-year volatility per channel (v9).
+    # Buyback volatility towers over dividends in every window, peaks
+    # in the window holding both the 2020 cut and the 2021 rebound,
+    # then falls to its lowest in the final window.
+    fig, ax = plt.subplots(figsize=(10, 6))
+    rv_years = [r["end_year"] for r in rolling_volatility]
+    ax.plot(rv_years,
+            [r["buybacks_growth_volatility_pts"] for r in rolling_volatility],
+            marker="o", color="#ff7f0e", label="Buybacks")
+    ax.plot(rv_years,
+            [r["operating_earnings_growth_volatility_pts"]
+             for r in rolling_volatility],
+            marker="s", color="#2ca02c", label="Operating earnings")
+    ax.plot(rv_years,
+            [r["dividends_growth_volatility_pts"] for r in rolling_volatility],
+            marker="^", color="#1f77b4", label="Dividends")
+    ax.set_ylabel("Growth volatility, pts (3 growth-yr stdev)")
+    ax.set_xlabel("Window end year")
+    ax.set_xticks(rv_years)
+    ax.set_title("Rolling growth volatility by channel, 2018-2024 windows")
+    ax.legend()
+    fig.tight_layout()
+    fig.savefig(os.path.join(HERE, "rolling_volatility.png"), dpi=150)
+    plt.close(fig)
+
     print("\nHeadline numbers:")
     print(f"  Total payout 2024: ${rows[-1]['total_payout_$B']:,.1f}B "
           f"(record; dividends ${rows[-1]['dividends_$B']:,.1f}B, "
@@ -960,6 +1041,22 @@ def main():
           f"${y2018['delta_operating_earnings_$B']:,.2f}B earnings "
           f"gain (incremental ratio "
           f"{y2018['incremental_payout_ratio_pct']:.1f}%)")
+    rv_peak = max(rolling_volatility,
+                  key=lambda r: r["buybacks_growth_volatility_pts"])
+    rv_last = rolling_volatility[-1]
+    div_vols = [r["dividends_growth_volatility_pts"]
+                for r in rolling_volatility]
+    ratios = [r["buyback_to_dividend_volatility_ratio"]
+              for r in rolling_volatility]
+    print(f"  Rolling volatility: buyback growth volatility peaked at "
+          f"{rv_peak['buybacks_growth_volatility_pts']:.1f} pts in the "
+          f"{rv_peak['window']} window and fell to "
+          f"{rv_last['buybacks_growth_volatility_pts']:.1f} pts in "
+          f"{rv_last['window']}, its calmest window, while dividend "
+          f"volatility stayed between {min(div_vols):.1f} and "
+          f"{max(div_vols):.1f} pts in every window; the buyback-to-"
+          f"dividend volatility ratio ranged from {min(ratios):.1f}x "
+          f"to {max(ratios):.1f}x and never closed")
     print("\n  FRED context check:")
     check = fred_sp500_check()
     if check:
@@ -969,10 +1066,10 @@ def main():
           "responsiveness.csv, cumulative.csv, eras.csv, retention.csv, "
           "retention_eras.csv, drawdowns.csv, episodes.csv, "
           "drawdown_summary.csv, rolling.csv, incremental.csv, "
-          "incremental_summary.csv, results.png, "
-          "counterfactual.png, responsiveness.png, cumulative.png, "
-          "retention.png, drawdowns.png, rolling.png and "
-          "incremental.png")
+          "incremental_summary.csv, rolling_volatility.csv, "
+          "results.png, counterfactual.png, responsiveness.png, "
+          "cumulative.png, retention.png, drawdowns.png, rolling.png, "
+          "incremental.png and rolling_volatility.png")
 
 
 if __name__ == "__main__":

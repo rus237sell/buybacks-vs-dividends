@@ -7,7 +7,8 @@ from buybacks_vs_dividends import (
     build_drawdown_summary, build_drawdowns, build_episodes, build_eras,
     build_growth, build_incremental, build_incremental_summary,
     build_responsiveness, build_retention,
-    build_retention_eras, build_rolling, build_rows, public_rows,
+    build_retention_eras, build_rolling, build_rolling_volatility,
+    build_rows, public_rows,
 )
 
 
@@ -631,6 +632,79 @@ class TestIncremental(unittest.TestCase):
         self.assertAlmostEqual(
             inc[1]["buyback_share_of_incremental_payout_pct"], 75.0,
             places=1)
+
+
+class TestRollingVolatility(unittest.TestCase):
+    def setUp(self):
+        self.rows = build_rows()
+        self.rv = build_rolling_volatility(self.rows)
+        self.by_window = {r["window"]: r for r in self.rv}
+
+    def test_seven_windows(self):
+        # 9 growth years, trailing 3-growth-year windows: 7 windows,
+        # the first covering growth years 2016-2018.
+        self.assertEqual(len(self.rv), 7)
+        self.assertEqual(self.rv[0]["window"], "2016-2018")
+        self.assertEqual(self.rv[0]["end_year"], 2018)
+        self.assertEqual(self.rv[-1]["window"], "2022-2024")
+        for r in self.rv:
+            self.assertEqual(r["growth_years"], 3)
+
+    def test_first_window_hand_math(self):
+        # Buyback growth 2016-2018: -6.25%, -3.17%, +55.26% (unrounded
+        # from the sourced levels); sample stdev is 34.7 pts.
+        g = [(self.rows[i]["buybacks_$B"] / self.rows[i - 1]["buybacks_$B"]
+              - 1) * 100 for i in range(1, 4)]
+        self.assertAlmostEqual(
+            self.by_window["2016-2018"]["buybacks_growth_volatility_pts"],
+            statistics.stdev(g), places=1)
+        self.assertAlmostEqual(
+            self.by_window["2016-2018"]["buybacks_growth_volatility_pts"],
+            34.7, places=0)
+
+    def test_peak_window_holds_cut_and_rebound(self):
+        # The 2019-2021 window holds both the 2020 buyback cut and the
+        # 2021 rebound, so it is the peak-volatility window.
+        peak = max(self.rv, key=lambda r: r["buybacks_growth_volatility_pts"])
+        self.assertEqual(peak["window"], "2019-2021")
+        self.assertAlmostEqual(peak["buybacks_growth_volatility_pts"],
+                               52.1, places=0)
+
+    def test_last_window_is_calmest_for_buybacks(self):
+        calmest = min(self.rv,
+                      key=lambda r: r["buybacks_growth_volatility_pts"])
+        self.assertEqual(calmest["window"], "2022-2024")
+        self.assertAlmostEqual(calmest["buybacks_growth_volatility_pts"],
+                               16.2, places=0)
+
+    def test_dividend_volatility_always_small(self):
+        for r in self.rv:
+            self.assertGreaterEqual(r["dividends_growth_volatility_pts"],
+                                    1.6)
+            self.assertLessEqual(r["dividends_growth_volatility_pts"], 5.5)
+            self.assertLess(r["dividends_growth_volatility_pts"],
+                            r["buybacks_growth_volatility_pts"])
+
+    def test_ratio_never_closes(self):
+        ratios = [r["buyback_to_dividend_volatility_ratio"] for r in self.rv]
+        self.assertAlmostEqual(min(ratios), 5.2, places=1)
+        self.assertAlmostEqual(max(ratios), 22.3, places=1)
+        for r in self.rv:
+            self.assertAlmostEqual(
+                r["buyback_minus_dividend_volatility_pts"],
+                r["buybacks_growth_volatility_pts"]
+                - r["dividends_growth_volatility_pts"], places=1)
+
+    def test_full_span_matches_v1_volatility(self):
+        # A window spanning all 9 growth years reproduces the v1
+        # whole-decade figures: buybacks 32.8 pts, dividends 3.1.
+        full = build_rolling_volatility(self.rows, window=9)
+        self.assertEqual(len(full), 1)
+        self.assertEqual(full[0]["window"], "2016-2024")
+        self.assertAlmostEqual(full[0]["buybacks_growth_volatility_pts"],
+                               32.8, places=0)
+        self.assertAlmostEqual(full[0]["dividends_growth_volatility_pts"],
+                               3.1, places=0)
 
 
 if __name__ == "__main__":
